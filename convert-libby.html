@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Libby HTML Timeline Converter</title>
+  <style>
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      max-width: 960px;
+      margin: 2rem auto;
+      padding: 0 1rem;
+      line-height: 1.5;
+    }
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.75rem;
+      align-items: center;
+      margin-bottom: 1rem;
+    }
+    button {
+      padding: 0.5rem 1rem;
+      cursor: pointer;
+    }
+    textarea {
+      width: 100%;
+      height: 260px;
+      font-family: monospace;
+      font-size: 0.85rem;
+    }
+    #status {
+      margin: 0.75rem 0;
+      font-weight: 600;
+    }
+  </style>
+</head>
+<body>
+  <h1>Libby HTML Timeline Converter</h1>
+  <p>Select your exported Libby HTML file (all 373 entries), convert to a clean standalone HTML table, and preview or download the result.</p>
+
+  <div class="controls">
+    <input type="file" id="fileInput" accept=".html,.htm,text/html">
+    <button type="button" id="downloadBtn" disabled>Download libby_373.html</button>
+    <button type="button" id="copyBtn" disabled>Copy HTML Output</button>
+  </div>
+
+  <div id="status">Waiting for file...</div>
+  <textarea id="output" placeholder="Converted HTML will appear here..."></textarea>
+
+  <script>
+    const fileInput = document.getElementById('fileInput');
+    const outputEl = document.getElementById('output');
+    const statusEl = document.getElementById('status');
+    const downloadBtn = document.getElementById('downloadBtn');
+    const copyBtn = document.getElementById('copyBtn');
+
+    function escapeHtml(value) {
+      return String(value ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    function extractEntriesFromHtml(rawHtml) {
+      const parser = new DOMParser();
+      const doc = parser.parseFromString(rawHtml, 'text/html');
+
+      // 1. If the export already has table rows, read them directly.
+      const rows = Array.from(doc.querySelectorAll('table tr'));
+      if (rows.length > 1) {
+        return rows.slice(1).map((tr) => {
+          const cells = Array.from(tr.querySelectorAll('th, td')).map((td) => td.textContent.trim());
+          return {
+            title: cells[0] || '',
+            author: cells[1] || '',
+            publisher: cells[2] || '',
+            isbn: cells[3] || '',
+            activity: cells[4] || '',
+            date: cells[5] || '',
+            library: cells[6] || '',
+            details: cells.slice(7).join(' | ')
+          };
+        }).filter((entry) => Object.values(entry).some(Boolean));
+      }
+
+      // 2. Fallback for Libby timeline card/list HTML exports.
+      const cards = Array.from(doc.querySelectorAll('[data-entry], .timeline-entry, article, li, .entry'));
+      const sourceNodes = cards.length ? cards : Array.from(doc.body.children);
+
+      return sourceNodes.map((el) => {
+        const text = (sel) => el.querySelector(sel)?.textContent.trim() || '';
+        const timeEl = el.querySelector('time');
+        return {
+          title: text('h1, h2, h3, .title, [class*="title"]'),
+          author: text('.author, [class*="author"]'),
+          publisher: text('.publisher, [class*="publisher"]'),
+          isbn: text('.isbn, [class*="isbn"]'),
+          activity: text('.activity, [class*="activity"], .badge'),
+          date: timeEl?.getAttribute('datetime') || timeEl?.textContent.trim() || text('.date, [class*="date"]'),
+          library: text('.library, [class*="library"]'),
+          details: el.textContent.replace(/\s+/g, ' ').trim()
+        };
+      }).filter((entry) => entry.title || entry.date || entry.details);
+    }
+
+    function buildStandaloneHtml(entries) {
+      const bodyRows = entries.map((e) => (
+        '    <tr>' +
+        `<td>${escapeHtml(e.title)}</td>` +
+        `<td>${escapeHtml(e.author)}</td>` +
+        `<td>${escapeHtml(e.publisher)}</td>` +
+        `<td>${escapeHtml(e.isbn)}</td>` +
+        `<td>${escapeHtml(e.activity)}</td>` +
+        `<td>${escapeHtml(e.date)}</td>` +
+        `<td>${escapeHtml(e.library)}</td>` +
+        `<td>${escapeHtml(e.details)}</td>` +
+        '</tr>'
+      )).join('\n');
+
+      return [
+        '<!DOCTYPE html>',
+        '<html lang="en">',
+        '<head>',
+        '  <meta charset="UTF-8">',
+        '  <meta name="viewport" content="width=device-width, initial-scale=1.0">',
+        '  <title>Libby Timeline Export</title>',
+        '  <style>',
+        '    body { font-family: system-ui, -apple-system, sans-serif; margin: 2rem; color: #111; }',
+        '    table { border-collapse: collapse; width: 100%; font-size: 0.92rem; }',
+        '    th, td { border: 1px solid #ccc; padding: 0.5rem 0.65rem; text-align: left; vertical-align: top; }',
+        '    th { background: #222; color: #fff; position: sticky; top: 0; }',
+        '    tr:nth-child(even) { background: #f6f7f9; }',
+        '  </style>',
+        '</head>',
+        '<body>',
+        `  <h1>Libby Timeline (${entries.length} entries)</h1>`,
+        '  <table>',
+        '    <thead>',
+        '      <tr><th>Title</th><th>Author</th><th>Publisher</th><th>ISBN</th><th>Activity</th><th>Date</th><th>Library</th><th>Details</th></tr>',
+        '    </thead>',
+        '    <tbody>',
+        bodyRows,
+        '    </tbody>',
+        '  </table>',
+        '</body>',
+        '</html>'
+      ].join('\n');
+    }
+
+    fileInput.addEventListener('change', async (event) => {
+      const file = event.target.files?.[0];
+      if (!file) return;
+
+      const rawHtml = await file.text();
+      const entries = extractEntriesFromHtml(rawHtml);
+      const htmlOut = buildStandaloneHtml(entries);
+
+      outputEl.value = htmlOut;
+      statusEl.textContent = `Converted ${entries.length} entries from ${file.name}.`;
+      downloadBtn.disabled = entries.length === 0;
+      copyBtn.disabled = entries.length === 0;
+    });
+
+    downloadBtn.addEventListener('click', () => {
+      const blob = new Blob([outputEl.value], { type: 'text/html;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = 'libby_373.html';
+      link.click();
+      URL.revokeObjectURL(url);
+    });
+
+    copyBtn.addEventListener('click', async () => {
+      await navigator.clipboard.writeText(outputEl.value);
+      statusEl.textContent = 'Copied HTML output to clipboard.';
+    });
+  </script>
+</body>
+</html>
